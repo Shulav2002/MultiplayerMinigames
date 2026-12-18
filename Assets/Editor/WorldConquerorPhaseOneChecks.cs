@@ -41,11 +41,11 @@ public static class WorldConquerorPhaseOneChecks
 
         Write(neutral, "OwnerId", -1);
         Write(neutral, "Garrison", 12.5f);
-        manager.ApplyIncomingTroops(targetName, 0, 13);
-        Require((int)Read(neutral, "OwnerId") == -1 && Near((float)Read(neutral, "Garrison"), 0f),
-            "13 arrivals deplete fractional 12.5 defense");
+        manager.ApplyIncomingTroops(targetName, 0, 12);
+        Require((int)Read(neutral, "OwnerId") == -1 && Near((float)Read(neutral, "Garrison"), 0.5f),
+            "12 arrivals leave half a defender");
         manager.ApplyIncomingTroops(targetName, 0, 1);
-        Require((int)Read(neutral, "OwnerId") == 0, "14th arrival captures fractional defense");
+        Require((int)Read(neutral, "OwnerId") == 0, "13th arrival captures fractional defense");
 
         Write(neutral, "OwnerId", -1);
         Write(neutral, "Garrison", 5f);
@@ -70,6 +70,37 @@ public static class WorldConquerorPhaseOneChecks
         float first = (float)Read(arrivals[0], "Time");
         float second = (float)Read(arrivals[1], "Time");
         Require(Near(second - first, 0.10f), "departures are spaced 0.10 seconds");
+
+        object timedNeutral = null;
+        foreach (DictionaryEntry entry in territories)
+        {
+            object territory = entry.Value;
+            if (territory != neutral && (bool)Read(territory, "Active") &&
+                (int)Read(territory, "OwnerId") == -1)
+            {
+                timedNeutral = territory;
+                break;
+            }
+        }
+        Require(timedNeutral != null, "timed capture has another neutral base");
+        Write(owned, "Garrison", 12f);
+        sent = (bool)typeof(WorldConquerorGameManager).GetMethod("SendTroops", InstanceFields)
+            .Invoke(manager, new[] { owned, timedNeutral, (object)100 });
+        Require(sent, "12-troop attack is sent");
+        arrivals = (IList)typeof(WorldConquerorGameManager).GetField("arrivals", InstanceFields).GetValue(manager);
+        int timedArrivals = 0;
+        float lastArrival = 0f;
+        foreach (object arrival in arrivals)
+        {
+            if (Read(arrival, "Target") != timedNeutral) continue;
+            timedArrivals++;
+            lastArrival = Mathf.Max(lastArrival, (float)Read(arrival, "Time"));
+        }
+        Require(timedArrivals == 12, "12 troop arrivals scheduled for the neutral base");
+        typeof(WorldConquerorGameManager).GetMethod("AdvanceSimulation", InstanceFields)
+            .Invoke(manager, new object[] { lastArrival + 0.01f });
+        Require((int)Read(timedNeutral, "OwnerId") == 0,
+            "12 spaced arrivals capture a regenerating neutral base");
         Debug.Log("World Conqueror phase one rule checks passed.");
     }
 

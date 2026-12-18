@@ -42,8 +42,10 @@ namespace WorldConqueror
         {
             if (ownerId == attackerId)
                 return new ArrivalResult(ownerId, defense + 1f, false);
-            if (defense > 0f)
-                return new ArrivalResult(ownerId, Math.Max(0f, defense - 1f), false);
+            if (defense >= 1f)
+                return new ArrivalResult(ownerId, defense - 1f, false);
+            // A troop that exceeds fractional defense takes the base. Only an
+            // exact hit to zero leaves ownership unchanged until the next hit.
             return new ArrivalResult(attackerId, 1f, true);
         }
 

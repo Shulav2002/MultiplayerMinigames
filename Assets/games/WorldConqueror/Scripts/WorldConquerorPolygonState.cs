@@ -43,6 +43,12 @@ namespace WorldConqueror
         public bool IsGameplayAnchor => configuredAnchor;
         public Vector3 TargetWorldPosition => transform.TransformPoint(GetTargetLocalPosition());
 
+        public void SetTargetPointScale(float scale)
+        {
+            if (targetPointMeshFilter != null)
+                targetPointMeshFilter.transform.localScale = Vector3.one * scale;
+        }
+
         public void Configure(
             string newStateName,
             Color newFillColor,

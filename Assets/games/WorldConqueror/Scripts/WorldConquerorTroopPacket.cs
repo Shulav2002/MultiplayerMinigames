@@ -9,6 +9,7 @@ namespace WorldConqueror
         private SpriteRenderer packetRenderer;
         private Vector3 startPosition;
         private Vector3 targetPosition;
+        private Vector3 streamOffset;
         private float departureTime;
         private float travelDuration;
 
@@ -17,10 +18,16 @@ namespace WorldConqueror
             Vector3 newTargetPosition,
             float newDepartureTime,
             float newTravelDuration,
-            Color color)
+            Color color,
+            int streamIndex)
         {
             startPosition = newStartPosition;
             targetPosition = newTargetPosition;
+            Vector3 direction = (targetPosition - startPosition).normalized;
+            Vector3 perpendicular = new(-direction.y, direction.x, 0f);
+            // Stagger packets across a narrow lane so an order reads as a stream of dots.
+            int lane = (streamIndex * 3) % 5 - 2;
+            streamOffset = perpendicular * (lane * 0.06f);
             transform.position = startPosition;
             departureTime = newDepartureTime;
             travelDuration = Mathf.Max(0.001f, newTravelDuration);
@@ -30,7 +37,7 @@ namespace WorldConqueror
             packetRenderer.color = color;
             packetRenderer.sortingOrder = 12;
             packetRenderer.enabled = false;
-            transform.localScale = Vector3.one * 0.18f;
+            transform.localScale = Vector3.one * 0.15f;
         }
 
         public void Render(float simulationTime)
@@ -38,7 +45,9 @@ namespace WorldConqueror
             packetRenderer.enabled = simulationTime >= departureTime;
             if (!packetRenderer.enabled) return;
             float t = Mathf.Clamp01((simulationTime - departureTime) / travelDuration);
-            transform.position = Vector3.Lerp(startPosition, targetPosition, t);
+            // The stream opens between bases, then gathers back into the target circle.
+            transform.position = Vector3.Lerp(startPosition, targetPosition, t)
+                + streamOffset * Mathf.Sin(t * Mathf.PI);
         }
 
         private static Sprite CreateCircleSprite()

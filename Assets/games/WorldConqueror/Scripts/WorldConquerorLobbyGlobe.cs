@@ -5,6 +5,7 @@ namespace WorldConqueror
 {
     // Orthographic projection of rotating sphere geometry directly into the UI mesh.
     // This stays sharp at canvas resolution and needs no extra camera or render texture.
+    [ExecuteAlways]
     [RequireComponent(typeof(CanvasRenderer))]
     public sealed class WorldConquerorLobbyGlobe : MaskableGraphic
     {
@@ -39,9 +40,9 @@ namespace WorldConqueror
             new(105,35), new(135,-25), new(25,-28), new(138,37), new(60,56), new(-102,23), new(44,33)
         };
 
-        protected override void Awake()
+        protected override void OnEnable()
         {
-            base.Awake();
+            base.OnEnable();
             raycastTarget = false;
             for (int x = 0; x < LongitudeSteps; x++)
                 for (int y = 0; y < LatitudeSteps; y++)
@@ -50,10 +51,12 @@ namespace WorldConqueror
                     foreach (Vector2[] continent in Continents)
                         if (Contains(continent, point)) { land[x, y] = true; break; }
                 }
+            SetVerticesDirty();
         }
 
         private void Update()
         {
+            if (!Application.isPlaying) return;
             clock += Time.unscaledDeltaTime;
             SetVerticesDirty();
         }

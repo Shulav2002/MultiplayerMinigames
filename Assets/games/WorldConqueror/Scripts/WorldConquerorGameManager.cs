@@ -28,13 +28,23 @@ namespace WorldConqueror
         [SerializeField] private BotPersonality botPersonality = BotPersonality.Balanced;
 
         [Header("Colors")]
-        [SerializeField] private Color playerColor = new(0.12f, 0.54f, 1f, 1f);
-        [SerializeField] private Color enemyColor = new(0.95f, 0.25f, 0.22f, 1f);
-        [SerializeField] private Color neutralColor = new(0.50f, 0.50f, 0.50f, 1f);
+        [SerializeField] private Color playerColor = new(0.43f, 0.69f, 1f, 1f);
+        [SerializeField] private Color enemyColor = new(1f, 0.48f, 0.46f, 1f);
+        [SerializeField] private Color neutralColor = new(0.62f, 0.62f, 0.62f, 1f);
         [SerializeField] private Color selectedColor = new(0.0f, 0.80f, 1f, 1f);
 
         private readonly Dictionary<string, Territory> territories = new();
         private readonly List<Arrival> arrivals = new();
+        private GameObject dragArrowObject;
+        private LineRenderer dragArrowOutline;
+        private LineRenderer dragArrowShaft;
+        private Mesh dragArrowHeadOutlineMesh;
+        private Mesh dragArrowHeadMesh;
+        private Material dragArrowOutlineMaterial;
+        private Material dragArrowMaterial;
+        private Territory snappedArrowTarget;
+        private Vector3 dragArrowEnd;
+        private float snapPulseStartedAt;
         private Territory selectedTerritory;
         private float simulationTime;
         private float botTimer;
@@ -73,6 +83,7 @@ namespace WorldConqueror
             matchRunning = false;
             dragging = false;
             selectedTerritory = null;
+            HideDragArrow();
             foreach (Arrival arrival in arrivals)
                 if (arrival.Packet != null) Destroy(arrival.Packet.gameObject);
             arrivals.Clear();
@@ -184,14 +195,19 @@ namespace WorldConqueror
                     Touch touch = Input.GetTouch(i);
                     if (touch.phase == TouchPhase.Began && !dragging)
                         BeginDrag(touch.position, touch.fingerId);
-                    else if (touch.fingerId == activeTouchId &&
-                             (touch.phase == TouchPhase.Ended || touch.phase == TouchPhase.Canceled))
-                        EndDrag(touch.position, touch.phase == TouchPhase.Canceled);
+                    else if (touch.fingerId == activeTouchId)
+                    {
+                        if (touch.phase == TouchPhase.Ended || touch.phase == TouchPhase.Canceled)
+                            EndDrag(touch.position, touch.phase == TouchPhase.Canceled);
+                        else
+                            UpdateDragArrow(touch.position);
+                    }
                 }
                 return;
             }
             if (Input.GetMouseButtonDown(0)) BeginDrag(Input.mousePosition, -1);
             if (Input.GetMouseButtonUp(0)) EndDrag(Input.mousePosition, false);
+            if (dragging) UpdateDragArrow(Input.mousePosition);
         }
 
         private void BeginDrag(Vector2 screenPosition, int pointerId)
@@ -212,8 +228,205 @@ namespace WorldConqueror
             dragging = false;
             selectedTerritory = null;
             activeTouchId = -1;
+            HideDragArrow();
             if (source != null && target != null && source != target && source.OwnerId == playerId)
                 SendTroops(source, target, sendPercent);
+        }
+
+        private void UpdateDragArrow(Vector2 screenPosition)
+        {
+            if (!dragging || selectedTerritory == null || Camera.main == null)
+            {
+                HideDragArrow();
+                return;
+            }
+
+            Vector3 start = selectedTerritory.TargetPosition;
+            Vector3 pointer = Camera.main.ScreenToWorldPoint(screenPosition);
+            pointer.z = start.z;
+            Territory snapTarget = CircleSnapTarget(pointer);
+            if (snapTarget != snappedArrowTarget)
+            {
+                SetSnappedArrowTarget(snapTarget);
+                dragArrowEnd = pointer;
+            }
+            if (snapTarget == null) dragArrowEnd = pointer;
+            else
+            {
+                float blend = 1f - Mathf.Exp(-Mathf.Max(Time.unscaledDeltaTime, 0.016f) * 22f);
+                dragArrowEnd = Vector3.Lerp(dragArrowEnd, snapTarget.TargetPosition, blend);
+                AnimateSnappedTarget();
+            }
+            Vector3 end = dragArrowEnd;
+            Vector3 travel = end - start;
+            float distance = travel.magnitude;
+            if (distance < 0.7f)
+            {
+                HideDragArrow();
+                return;
+            }
+
+            EnsureDragArrow();
+            Color arrowColor = Color.Lerp(GetOwnerColor(selectedTerritory.OwnerId), Color.black, 0.55f);
+            arrowColor.a = 0.72f;
+            dragArrowMaterial.color = arrowColor;
+            Vector3 direction = travel / distance;
+            Vector3 tail = start + direction * Mathf.Min(0.38f, distance * 0.18f);
+            Vector3 tip = end - direction * Mathf.Min(0.42f, distance * 0.18f);
+            Vector3 side = new(-direction.y, direction.x, 0f);
+            if (side.y < 0f) side = -side;
+            Vector3 control = (tail + tip) * 0.5f + side * Mathf.Min(0.42f, distance * 0.07f);
+            Vector3 tangent = (tip - control).normalized;
+            float headLength = Mathf.Min(0.62f, Vector3.Distance(tail, tip) * 0.27f);
+            float halfWidth = headLength * 0.55f;
+            dragArrowOutline.widthMultiplier = Mathf.Min(0.32f, headLength * 0.52f);
+            dragArrowShaft.widthMultiplier = Mathf.Min(0.22f, headLength * 0.36f);
+            float shaftEndT = ArrowShaftEndT(tail, control, tip, tangent, headLength * 0.8f);
+            for (int i = 0; i < 9; i++)
+            {
+                float t = (i / 8f) * shaftEndT;
+                Vector3 point = ArrowCurvePoint(tail, control, tip, t);
+                dragArrowOutline.SetPosition(i, point);
+                dragArrowShaft.SetPosition(i, point);
+            }
+            UpdateArrowHead(dragArrowHeadOutlineMesh, tip, tangent,
+                headLength + 0.12f, halfWidth + 0.08f);
+            UpdateArrowHead(dragArrowHeadMesh, tip, tangent, headLength, halfWidth);
+            dragArrowObject.SetActive(true);
+        }
+
+        private static Vector3 ArrowCurvePoint(Vector3 tail, Vector3 control, Vector3 tip, float t)
+        {
+            float remaining = 1f - t;
+            return remaining * remaining * tail + 2f * remaining * t * control + t * t * tip;
+        }
+
+        private static float ArrowShaftEndT(Vector3 tail, Vector3 control, Vector3 tip,
+            Vector3 tangent, float inset)
+        {
+            float before = 0f;
+            float after = 1f;
+            for (int i = 0; i < 12; i++)
+            {
+                float middle = (before + after) * 0.5f;
+                if (Vector3.Dot(tip - ArrowCurvePoint(tail, control, tip, middle), tangent) > inset)
+                    before = middle;
+                else
+                    after = middle;
+            }
+            return before;
+        }
+
+        private Territory CircleSnapTarget(Vector3 pointer)
+        {
+            if (snappedArrowTarget != null && snappedArrowTarget.Active &&
+                Vector3.Distance(pointer, snappedArrowTarget.TargetPosition) <= 0.62f)
+                return snappedArrowTarget;
+            Territory nearest = null;
+            float nearestDistance = 0.46f;
+            foreach (Territory territory in territories.Values)
+            {
+                if (!territory.Active || territory == selectedTerritory) continue;
+                float distance = Vector3.Distance(pointer, territory.TargetPosition);
+                if (distance >= nearestDistance) continue;
+                nearest = territory;
+                nearestDistance = distance;
+            }
+            return nearest;
+        }
+
+        private void SetSnappedArrowTarget(Territory target)
+        {
+            if (snappedArrowTarget != null) snappedArrowTarget.Anchor.SetTargetPointScale(1f);
+            snappedArrowTarget = target;
+            snapPulseStartedAt = Time.realtimeSinceStartup;
+        }
+
+        private void AnimateSnappedTarget()
+        {
+            if (snappedArrowTarget == null) return;
+            float phase = (Time.realtimeSinceStartup - snapPulseStartedAt) * Mathf.PI * 2.4f;
+            float eased = 0.5f - 0.5f * Mathf.Cos(phase);
+            snappedArrowTarget.Anchor.SetTargetPointScale(1f + 0.38f * eased);
+        }
+
+        private void EnsureDragArrow()
+        {
+            if (dragArrowObject != null) return;
+            Shader shader = Shader.Find("Sprites/Default")
+                ?? Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("Unlit/Color");
+            dragArrowOutlineMaterial = new Material(shader)
+            {
+                color = new Color(1f, 1f, 1f, 0.58f)
+            };
+            dragArrowMaterial = new Material(shader);
+            dragArrowObject = new GameObject("Drag Route Arrow");
+            dragArrowObject.transform.SetParent(transform, false);
+            dragArrowOutline = CreateArrowLine("Shaft Outline", 0.32f, 15, dragArrowOutlineMaterial);
+            dragArrowShaft = CreateArrowLine("Shaft", 0.22f, 16, dragArrowMaterial);
+            dragArrowHeadOutlineMesh = CreateArrowHead("Head Outline", 17, dragArrowOutlineMaterial);
+            dragArrowHeadMesh = CreateArrowHead("Head", 18, dragArrowMaterial);
+            dragArrowObject.SetActive(false);
+        }
+
+        private LineRenderer CreateArrowLine(string name, float width, int sortingOrder, Material material)
+        {
+            GameObject lineObject = new(name);
+            lineObject.transform.SetParent(dragArrowObject.transform, false);
+            LineRenderer line = lineObject.AddComponent<LineRenderer>();
+            line.useWorldSpace = true;
+            line.positionCount = 9;
+            line.widthMultiplier = width;
+            line.numCapVertices = 6;
+            line.numCornerVertices = 6;
+            line.sortingOrder = sortingOrder;
+            line.sharedMaterial = material;
+            return line;
+        }
+
+        private Mesh CreateArrowHead(string name, int sortingOrder, Material material)
+        {
+            GameObject headObject = new(name);
+            headObject.transform.SetParent(dragArrowObject.transform, false);
+            headObject.transform.position = Vector3.zero;
+            Mesh headMesh = new() { name = name };
+            headMesh.vertices = new Vector3[3];
+            headMesh.triangles = new[] { 0, 1, 2 };
+            headObject.AddComponent<MeshFilter>().sharedMesh = headMesh;
+            MeshRenderer renderer = headObject.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.sortingOrder = sortingOrder;
+            return headMesh;
+        }
+
+        private static void UpdateArrowHead(Mesh mesh, Vector3 tip, Vector3 direction, float length, float halfWidth)
+        {
+            Vector3 side = new(-direction.y * halfWidth, direction.x * halfWidth, 0f);
+            Vector3 basePoint = tip - direction * length;
+            mesh.vertices = new[] { tip, basePoint + side, basePoint - side };
+            mesh.RecalculateBounds();
+        }
+
+        private void HideDragArrow()
+        {
+            if (dragArrowObject != null) dragArrowObject.SetActive(false);
+            if (snappedArrowTarget != null) SetSnappedArrowTarget(null);
+        }
+
+        private void OnDestroy()
+        {
+            DestroyArrowResource(dragArrowMaterial);
+            DestroyArrowResource(dragArrowOutlineMaterial);
+            DestroyArrowResource(dragArrowHeadMesh);
+            DestroyArrowResource(dragArrowHeadOutlineMesh);
+        }
+
+        private void DestroyArrowResource(UnityEngine.Object resource)
+        {
+            if (resource == null) return;
+            if (Application.isPlaying) Destroy(resource);
+            else DestroyImmediate(resource);
         }
 
         private Territory TerritoryAt(Vector2 screenPosition)
@@ -245,7 +458,8 @@ namespace WorldConqueror
                 GameObject packetObject = new($"Bullet_{source.Name}_to_{target.Name}_{nextSequence}");
                 packetObject.transform.SetParent(transform, false);
                 WorldConquerorTroopPacket packet = packetObject.AddComponent<WorldConquerorTroopPacket>();
-                packet.Initialize(source.TargetPosition, target.TargetPosition, departure, travelTime, GetOwnerColor(ownerId));
+                packet.Initialize(source.TargetPosition, target.TargetPosition, departure, travelTime,
+                    Color.Lerp(GetOwnerColor(ownerId), Color.black, 0.55f), i);
                 float arrivalTime = WorldConquerorRules.ArrivalTime(
                     simulationTime, i, packetLaunchSpacing, distance, packetSpeed);
                 arrivals.Add(new Arrival(arrivalTime, nextSequence++, target, ownerId, packet));

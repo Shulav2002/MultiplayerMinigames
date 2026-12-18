@@ -12,36 +12,87 @@ namespace WorldConqueror
     {
         private WorldConquerorMapBootstrap bootstrap;
         private WorldConquerorGameManager manager;
-        private readonly List<TextAsset> maps = new();
-        private readonly List<Button> mapButtons = new();
-        private GameObject lobbyRoot;
-        private GameObject matchRoot;
-        private TMP_Text selectionLabel;
-        private Button startButton;
-        private Button difficultyButton;
-        private Button personalityButton;
-        private readonly Button[] allocationButtons = new Button[3];
+        [SerializeField] private List<TextAsset> maps = new();
+        [SerializeField] private List<Button> mapButtons = new();
+        [SerializeField] private GameObject lobbyRoot;
+        [SerializeField] private GameObject matchRoot;
+        [SerializeField] private TMP_Text selectionLabel;
+        [SerializeField] private Button startButton;
+        [SerializeField] private Button difficultyButton;
+        [SerializeField] private Button personalityButton;
+        [SerializeField] private Button backButton;
+        [SerializeField] private Button[] allocationButtons = new Button[3];
         private TMP_FontAsset font;
         private int selectedIndex;
+        private bool controlsBound;
 
         public void Configure(WorldConquerorMapBootstrap mapBootstrap, TextAsset[] choices, TextAsset current)
         {
             bootstrap = mapBootstrap;
             manager = FindFirstObjectByType<WorldConquerorGameManager>();
             manager.StopMatch();
-            foreach (TextAsset map in choices)
-                if (map != null && !maps.Contains(map)) maps.Add(map);
-            if (current != null && !maps.Contains(current)) maps.Insert(0, current);
+            if (lobbyRoot == null || matchRoot == null || startButton == null ||
+                selectionLabel == null || mapButtons.Count != maps.Count)
+            {
+                Debug.LogError("World Conqueror lobby UI is missing from the scene. Use Rebuild Lobby UI in Scene on the lobby component.", this);
+                return;
+            }
+            if (!controlsBound)
+            {
+                for (int i = 0; i < mapButtons.Count; i++)
+                {
+                    int index = i;
+                    mapButtons[i].onClick.AddListener(() => SelectMap(index));
+                }
+                difficultyButton.onClick.AddListener(CycleDifficulty);
+                personalityButton.onClick.AddListener(CyclePersonality);
+                startButton.onClick.AddListener(() => StartCoroutine(StartMatch()));
+                backButton.onClick.AddListener(ShowLobby);
+                for (int i = 0; i < allocationButtons.Length; i++)
+                {
+                    int percent = i == 0 ? 25 : i == 1 ? 50 : 100;
+                    allocationButtons[i].onClick.AddListener(() => manager.SetSendPercent(percent));
+                }
+                manager.SendPercentChanged += UpdateAllocationButtons;
+                controlsBound = true;
+            }
+            Screen.orientation = ScreenOrientation.LandscapeLeft;
             selectedIndex = Mathf.Max(0, maps.IndexOf(current));
-            BuildUI();
-            manager.SendPercentChanged += UpdateAllocationButtons;
             UpdateAllocationButtons(manager.SendPercent);
+            UpdateBotButtons();
             SelectMap(selectedIndex);
+            matchRoot.SetActive(false);
+            lobbyRoot.SetActive(true);
         }
 
         private void OnDestroy()
         {
-            if (manager != null) manager.SendPercentChanged -= UpdateAllocationButtons;
+            if (controlsBound && manager != null) manager.SendPercentChanged -= UpdateAllocationButtons;
+        }
+
+        [ContextMenu("Rebuild Lobby UI in Scene")]
+        public void BuildLobbyInEditor()
+        {
+#if UNITY_EDITOR
+            if (Application.isPlaying) return;
+            bootstrap = GetComponent<WorldConquerorMapBootstrap>();
+            manager = FindFirstObjectByType<WorldConquerorGameManager>();
+            if (bootstrap == null || manager == null)
+            {
+                Debug.LogError("The lobby needs a map bootstrap and game manager in the scene.", this);
+                return;
+            }
+            maps.Clear();
+            foreach (TextAsset map in bootstrap.LobbyMaps)
+                if (map != null && !maps.Contains(map)) maps.Add(map);
+            if (bootstrap.CurrentMap != null && !maps.Contains(bootstrap.CurrentMap))
+                maps.Insert(0, bootstrap.CurrentMap);
+            mapButtons.Clear();
+            Transform previousCanvas = transform.Find("WorldConquerorUI");
+            if (previousCanvas != null) DestroyImmediate(previousCanvas.gameObject);
+            BuildUI();
+            UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(gameObject.scene);
+#endif
         }
 
         private void BuildUI()
@@ -49,7 +100,8 @@ namespace WorldConqueror
             font = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
             if (FindFirstObjectByType<EventSystem>() == null)
             {
-                new GameObject("WorldConquerorEventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+                GameObject eventObject = new("WorldConquerorEventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+                eventObject.transform.SetParent(transform, false);
             }
 
             GameObject canvasObject = new("WorldConquerorUI", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
@@ -58,7 +110,6 @@ namespace WorldConqueror
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = 100;
             canvas.pixelPerfect = true;
-            Screen.orientation = ScreenOrientation.LandscapeLeft;
             CanvasScaler scaler = canvasObject.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1280, 720);
@@ -95,20 +146,19 @@ namespace WorldConqueror
             Label("SELECT MAP", mapColumn.transform, 12, 24, 0.5f);
             for (int i = 0; i < maps.Count; i++)
             {
-                int index = i;
-                mapButtons.Add(MakeButton(maps[i].name, mapColumn.transform, 42, () => SelectMap(index)));
+                mapButtons.Add(MakeButton(maps[i].name, mapColumn.transform, 42));
             }
             selectionLabel = Label("", mapColumn.transform, 16, 32, 0.72f);
-            difficultyButton = MakeButton("", mapColumn.transform, 38, CycleDifficulty);
-            personalityButton = MakeButton("", mapColumn.transform, 38, CyclePersonality);
+            difficultyButton = MakeButton("", mapColumn.transform, 38);
+            personalityButton = MakeButton("", mapColumn.transform, 38);
             UpdateBotButtons();
-            startButton = MakeButton("START GAME", mapColumn.transform, 58, () => StartCoroutine(StartMatch()));
+            startButton = MakeButton("START GAME", mapColumn.transform, 58);
             Label("Drag one base to another to send troops", mapColumn.transform, 13, 26, 0.52f);
             matchRoot = new GameObject("MatchControls", typeof(RectTransform));
             matchRoot.transform.SetParent(canvasObject.transform, false);
             Stretch(matchRoot.GetComponent<RectTransform>());
-            Button back = MakeButton("LOBBY", matchRoot.transform, 44, ShowLobby);
-            RectTransform backRect = back.GetComponent<RectTransform>();
+            backButton = MakeButton("LOBBY", matchRoot.transform, 44);
+            RectTransform backRect = backButton.GetComponent<RectTransform>();
             backRect.anchorMin = backRect.anchorMax = new Vector2(0, 1);
             backRect.pivot = new Vector2(0, 1);
             backRect.anchoredPosition = new Vector2(20, -20);
@@ -127,7 +177,7 @@ namespace WorldConqueror
             for (int i = 0; i < allocationButtons.Length; i++)
             {
                 int percent = i == 0 ? 25 : i == 1 ? 50 : 100;
-                allocationButtons[i] = MakeButton(percent + "%", allocationBar.transform, 44, () => manager.SetSendPercent(percent));
+                allocationButtons[i] = MakeButton(percent + "%", allocationBar.transform, 44);
                 allocationButtons[i].GetComponent<LayoutElement>().preferredWidth = 100f;
             }
             matchRoot.SetActive(false);
@@ -233,7 +283,7 @@ namespace WorldConqueror
             return text;
         }
 
-        private Button MakeButton(string title, Transform parent, float height, UnityEngine.Events.UnityAction action)
+        private Button MakeButton(string title, Transform parent, float height)
         {
             GameObject control = Panel(title, parent, 0.28f);
             control.AddComponent<LayoutElement>().preferredHeight = height;
@@ -246,7 +296,6 @@ namespace WorldConqueror
             colors.selectedColor = Color.white;
             colors.disabledColor = Gray(0.4f);
             button.colors = colors;
-            button.onClick.AddListener(action);
             TMP_Text text = Label(title, control.transform, 18, height, 0.96f);
             Stretch(text.rectTransform);
             return button;

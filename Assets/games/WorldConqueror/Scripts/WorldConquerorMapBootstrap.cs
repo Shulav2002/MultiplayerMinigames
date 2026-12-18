@@ -24,6 +24,9 @@ namespace WorldConqueror
 
         private const string GeneratedRootPrefix = "GeneratedMap_";
 
+        public TextAsset[] LobbyMaps => lobbyMaps;
+        public TextAsset CurrentMap => mapDefinitionJson;
+
 #if UNITY_EDITOR
         private bool editorRebuildQueued;
 #endif
@@ -32,9 +35,10 @@ namespace WorldConqueror
         {
             EnsureGameManager();
 
-            if (Application.isPlaying && GetComponent<WorldConquerorLobby>() == null)
+            if (Application.isPlaying)
             {
-                gameObject.AddComponent<WorldConquerorLobby>().Configure(this, lobbyMaps, mapDefinitionJson);
+                WorldConquerorLobby lobby = GetComponent<WorldConquerorLobby>();
+                if (lobby != null) lobby.Configure(this, lobbyMaps, mapDefinitionJson);
             }
 
             if (!HasGeneratedMap())
